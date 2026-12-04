@@ -78,15 +78,34 @@ def evaluate(raw, lesions, alignment, predictor, *, use_bl_mask=True, tta=True, 
 
 
 def summarise(predictions):
+    """Per method: compute_metrics plus hit_own (share of lesions with a FU mask whose prediction lands inside
+    the true FU lesion) and worse_than_start (share > 1 mm further from the truth than the window centre)."""
     rows = []
     for method, group in predictions.groupby("method", sort=False):
         metrics = compute_metrics(group[["pred_x", "pred_y", "pred_z"]].to_numpy(),
                                   group[["true_x", "true_y", "true_z"]].to_numpy())
+        start = np.linalg.norm(group[["centre_x", "centre_y", "centre_z"]].to_numpy()
+                               - group[["true_x", "true_y", "true_z"]].to_numpy(), axis=1)
+        masked = group[group.label_true > 0]
         rows.append(dict(method=method, n=len(group), patients=group.patient.nunique(),
                          fallbacks=int((group.status != "ok").sum()),
                          patient_mean_mm=float(group.groupby("patient").error_mm.mean().mean()),
-                         **metrics))
+                         **metrics,
+                         hit_own=float((masked.label_pred == masked.label_true).mean()) if len(masked) else np.nan,
+                         worse_than_start=float(np.mean(group.error_mm.to_numpy() > start + 1))))
     return pd.DataFrame(rows)
+
+
+def paired_bootstrap(a, b, n_boot=10000, seed=0):
+    """Mean error difference b - a (mm) on the lesions both Series share (index: patient, lesion), with a 95% CI
+    from resampling whole patients, since lesions of one patient are correlated."""
+    d = (b - a).dropna()
+    by_patient = d.groupby(level=0).agg(["sum", "count"]).to_numpy()
+    idx = np.random.default_rng(seed).integers(0, len(by_patient), (n_boot, len(by_patient)))
+    sums, counts = by_patient[idx, 0].sum(1), by_patient[idx, 1].sum(1)
+    lo, hi = np.percentile(sums / counts, [2.5, 97.5])
+    return dict(delta=float(d.mean()), lo=float(lo), hi=float(hi), n=len(d),
+                better=int((d < -1).sum()), worse=int((d > 1).sum()))
 
 
 def by_start(predictions, bins=(0, 10, 20, 30, 40, np.inf)):
