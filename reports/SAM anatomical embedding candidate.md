@@ -165,8 +165,4 @@ sbatch --array=0-3 scripts/team1_sam.sbatch
 sbatch --dependency=afterok:<array job id> -t 2:00:00 scripts/team1_sam.sbatch
 ```
 
-For the oracle, copy `lesions.csv` and `centres/*.csv` of the Team 1 folder into a scratch folder, and add `sam.csv` and `sam_fp.csv`. Do not use symlinks: with a symlink, a write can change `data/team1`. Then run `scripts/team1_oracle.sbatch` with `T1` and `OUT` set to the scratch folder, and `scripts/team1_sam_eval.py` on the two `oracle_lesions.csv` files. Run Python only in a job, not on the login node (UT HPC rules). For example:
-
-```bash
-srun -p testing --cpus-per-task=2 --mem=8G --time=00:20:00 ~/venvs/lesion/bin/python scripts/team1_sam_eval.py T1_DIR ORACLE_BASE ORACLE_SAM
-```
+For the oracle, copy `lesions.csv` and `centres/*.csv` of the Team 1 folder into a scratch folder, and add `sam.csv` and `sam_fp.csv`. Do not use symlinks: with a symlink, a write can change `data/team1`. Then run `scripts/team1_oracle.sbatch` with `T1` and `OUT` set to the scratch folder, and `scripts/team1_sam_eval.py` on the two `oracle_lesions.csv` files. The eval script needs only small CSV files. Copy them with scp and run it on your own computer, not on the cluster. Do not run Python on the login node (UT HPC rules).
