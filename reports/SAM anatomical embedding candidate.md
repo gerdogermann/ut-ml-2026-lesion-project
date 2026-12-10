@@ -151,7 +151,7 @@ Note: `~/venvs/lesion` on the cluster cannot load the row 24 checkpoint any more
 
 ## How to reproduce
 
-The cluster has the venv (`~/venvs/sam`, Python 3.9, torch 1.9.0+cu111, mmcv-full 1.4.7, mmdet 2.20.0). It also has the repository with the weights in `scratch/sam_uae/`. `scripts/team1_sam_setup.sh` installs them again. Deploy the code with `git archive`, then run these commands from the deployed folder:
+The cluster has the venv (`~/venvs/sam`, Python 3.9, torch 1.9.0+cu111, mmcv-full 1.4.7, mmdet 2.20.0). It also has the repository with the weights in `scratch/sam_uae/`. `scripts/team1_sam_setup.sh` installs them again (on the login node, because it only downloads and installs). Deploy the code with `git archive`, then run these commands from the deployed folder:
 
 ```bash
 CHECK=3 sbatch scripts/team1_sam.sbatch
@@ -165,4 +165,8 @@ sbatch --array=0-3 scripts/team1_sam.sbatch
 sbatch --dependency=afterok:<array job id> -t 2:00:00 scripts/team1_sam.sbatch
 ```
 
-For the oracle, copy `lesions.csv` and `centres/*.csv` of the Team 1 folder into a scratch folder, and add `sam.csv` and `sam_fp.csv`. Do not use symlinks: with a symlink, a write can change `data/team1`. Then run `scripts/team1_oracle.sbatch` with `T1` and `OUT` set to the scratch folder, and `scripts/team1_sam_eval.py` on the two `oracle_lesions.csv` files.
+For the oracle, copy `lesions.csv` and `centres/*.csv` of the Team 1 folder into a scratch folder, and add `sam.csv` and `sam_fp.csv`. Do not use symlinks: with a symlink, a write can change `data/team1`. Then run `scripts/team1_oracle.sbatch` with `T1` and `OUT` set to the scratch folder, and `scripts/team1_sam_eval.py` on the two `oracle_lesions.csv` files. Run Python only in a job, not on the login node (UT HPC rules). For example:
+
+```bash
+srun -p testing --cpus-per-task=2 --mem=8G --time=00:20:00 ~/venvs/lesion/bin/python scripts/team1_sam_eval.py T1_DIR ORACLE_BASE ORACLE_SAM
+```
