@@ -93,16 +93,27 @@ class Sam:
         torch.cuda.empty_cache()
         return self.embed_chunked(_tensor(batch["img"], torch)), "chunked"
 
-    def embed_chunked(self, img):
-        """Whole-scan embedding in z chunks with MARGIN slices of context on each side (multiples of 32, so every
-        head's grid lines up with the whole-scan grid)."""
+    def embed_chunked(self, img, chunk=CHUNK):
+        """Whole-scan embedding in z chunks with MARGIN slices of context on each side. Chunk and margin are multiples
+        of 4, the largest z stride of the heads, so every head's grid lines up with the whole-scan grid. Halves the
+        chunk on out-of-memory (wide scans): 160, 80, 40, 20 slices."""
+        torch = self.torch
+        try:
+            return self._chunks(img, chunk)
+        except RuntimeError as e:
+            if chunk <= 20 or ("out of memory" not in str(e) and "CUDNN_STATUS_NOT_SUPPORTED" not in str(e)):
+                raise
+        torch.cuda.empty_cache()
+        return self.embed_chunked(img, chunk // 2)
+
+    def _chunks(self, img, chunk):
         torch = self.torch
         img = img.reshape(1, 1, *img.shape[-3:])
         D = img.shape[2]
         parts = [[] for _ in self.zstride]
         with torch.no_grad():
-            for s in range(0, D, CHUNK):
-                e = min(s + CHUNK, D)
+            for s in range(0, D, chunk):
+                e = min(s + chunk, D)
                 ws, we = max(0, s - MARGIN), min(D, e + MARGIN)
                 outs = self.model.module.extract_feat(img[:, :, ws:we].to(self.dev))
                 for k, (o, st) in enumerate(zip(outs, self.zstride)):
