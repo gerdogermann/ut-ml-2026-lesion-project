@@ -27,7 +27,7 @@ T1=${T1:-/gpfs/helios/projects/ml_project_lesion_tracking/data/team1}
 OUT=${OUT:-/gpfs/helios/projects/ml_project_lesion_tracking/scratch/team1_sam}
 SAM_ROOT=${SAM_ROOT:-/gpfs/helios/projects/ml_project_lesion_tracking/scratch/sam_uae/self-supervised-anatomical-embedding-v2}
 
-SHARD=${SLURM_ARRAY_TASK_ID:+$SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT}   # set when submitted with --array
+SHARD=${SHARD:-${SLURM_ARRAY_TASK_ID:+$SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT}}  # --array sets it; redo one: SHARD=3/4
 
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 PYTHONPATH=src python scripts/team1_sam.py "$RAW" "$T1" "$OUT" --sam-root "$SAM_ROOT" --splits train,val \

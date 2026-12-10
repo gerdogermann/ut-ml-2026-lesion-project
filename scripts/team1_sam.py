@@ -87,8 +87,8 @@ class Sam:
             with torch.no_grad():
                 out = self.model(return_loss=False, rescale=True, **batch)  # = interfaces.get_embedding
             return list(out[:3]), "full"
-        except RuntimeError as e:
-            if "out of memory" not in str(e):
+        except RuntimeError as e:  # cuDNN also refuses batch norm on very large tensors (CUDNN_STATUS_NOT_SUPPORTED)
+            if "out of memory" not in str(e) and "CUDNN_STATUS_NOT_SUPPORTED" not in str(e):
                 raise
         torch.cuda.empty_cache()
         return self.embed_chunked(_tensor(batch["img"], torch)), "chunked"
