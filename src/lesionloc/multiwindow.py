@@ -1,7 +1,8 @@
 """Option 3c of reports/Window placement alternatives.md: run Team 2 at several Team 1 windows, keep one answer.
 
-Input: per lesion, K Team 2 predictions (one per window) with their TTA spread (RMS distance of the flip
-predictions from their mean, mm; NaN when Team 2 fell back to the window centre). The rules use no labels:
+Input: per lesion, K Team 2 predictions (one per window) with a badness score, lower = better: the TTA spread (RMS
+distance of the flip predictions from their mean, mm), or minus a confidence such as the map `peak` or `mass`
+(model.map_confidence). NaN (Team 2 fell back to the window centre) counts as worst. The rules use no labels:
   min_spread  the prediction whose TTA predictions agree best
   agree       if two or more predictions lie within `radius` mm of each other, the mean of the largest such group
               (ties: the group around the lower-spread prediction); otherwise min_spread

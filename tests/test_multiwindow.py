@@ -80,9 +80,34 @@ def test_script_end_to_end(tmp_path, monkeypatch, capsys):
     res = pd.read_csv(tmp_path / "o" / "multi_window_lesions.csv")
     assert len(res) == n
     assert res["err_oracle"].max() < 8                      # one window is always near
-    assert res["err_min_spread"].mean() < res["err_A"].mean()
+    assert res["err_best_spread"].mean() < res["err_A"].mean()
+    assert np.isnan(res["peak_A"]).all()                    # old runs have no confidence columns
     assert (res["agree_size"] >= 2).all()                    # C agrees with the right one of A / B
     assert res["err_agree_5"].mean() < 6
+
+
+def test_confidence_rules(tmp_path, monkeypatch, capsys):
+    n = 6
+    truth = np.zeros((n, 3))
+    right, wrong = truth + 1, truth + 40
+    rows = []
+    for name, pts, mass in (("A", np.where((np.arange(n) < 3)[:, None], right, wrong), np.r_[.9, .9, .9, .2, .2, .2]),
+                            ("B", np.where((np.arange(n) >= 3)[:, None], right, wrong), np.r_[.2, .2, .2, .9, .9, .9])):
+        fake_run(tmp_path / f"{name}.csv", truth, pts, np.full(n, 1.0), pts)
+        d = pd.read_csv(tmp_path / f"{name}.csv")
+        d["peak"] = np.repeat(mass, 2) / 2
+        d["mass"] = np.repeat(mass, 2)
+        d.to_csv(tmp_path / f"{name}.csv", index=False)
+    spec = importlib.util.spec_from_file_location("mw3", ROOT / "scripts" / "multi_window.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(sys, "argv", ["x", "--run", f"A={tmp_path / 'A.csv'}", "--run", f"B={tmp_path / 'B.csv'}",
+                                      "--score", "mass", "--out", str(tmp_path / "o"), "--boot", "100"])
+    mod.main()
+    res = pd.read_csv(tmp_path / "o" / "multi_window_lesions.csv")
+    np.testing.assert_allclose(res["err_best_mass"], np.sqrt(3), atol=1e-3)   # always the confident, right window
+    np.testing.assert_allclose(res["err_best_peak"], np.sqrt(3), atol=1e-3)
+    np.testing.assert_allclose(res["err_medoid"], np.sqrt(3), atol=1e-3)      # 2 windows tie on distance: mass decides
 
 
 def test_script_rejects_different_lesion_sets(tmp_path, monkeypatch):

@@ -5,9 +5,11 @@ Usage: PYTHONPATH=src python scripts/multi_window.py --run hybrid=RUN/prediction
 
 Each --run is the predictions.csv of scripts/evaluate_joint.py with one centres file (same split, same frozen Team 2
 checkpoint). From each run the --readout rows are used (default hybrid_tta: the Team 2 TTA prediction in that run's
-window; the name is fixed by evaluate_joint.py whatever the centres were). For every set of two or more runs, prints
+window; the name is fixed by evaluate_joint.py whatever the centres were). For every set of two or more runs that contains the baseline (with more than 3 runs only the full set,
+unless --all-subsets), prints
 the mean / median / CPM@10 / CPM@20 / patient mean of: each single run, the oracle (best run per lesion, uses the
-truth: a ceiling), min_spread, agree (radius fixed BEFORE looking at results: --radius) and medoid; and a paired
+truth: a ceiling), best_spread / best_peak / best_mass (the window with the best Team 2 score; peak and mass need
+runs made with them), agree (radius fixed BEFORE looking at results: --radius) and medoid (tie-break: --score); and a paired
 patient-level bootstrap of the mean difference against --baseline. Then the full set by the baseline's start bin,
 and agree at other radii as a sensitivity check only (choosing the radius on these numbers would tune on val).
 Writes DIR/multi_window_lesions.csv.
@@ -36,6 +38,8 @@ def load(runs, readout):
         for c in (*P, *C):
             keep[f"{name}:{c}"] = p[c].to_numpy()
         keep[f"{name}:spread"] = p["spread"].to_numpy()
+        for c in ("peak", "mass"):  # confidence columns exist only in runs made after they were added
+            keep[f"{name}:{c}"] = p[c].to_numpy() if c in p else np.nan
         keep[f"{name}:status"] = p["status"].to_numpy()
         if merged is None:
             merged = keep
@@ -52,16 +56,26 @@ def stack(df, names, suffix_cols):
     return np.stack([df[[f"{n}:{c}" for c in suffix_cols]].to_numpy(float) for n in names], axis=1)
 
 
-def errors(df, names, radius):
-    """name -> per-lesion error (mm) for the single runs and every rule over `names`."""
+def badness(df, names, score):
+    """(N, K) lower-is-better score: spread as is, the confidences peak / mass negated."""
+    b = np.stack([df[f"{n}:{score}"].to_numpy(float) for n in names], axis=1)
+    return b if score == "spread" else -b
+
+
+def errors(df, names, radius, score="spread"):
+    """name -> per-lesion error (mm) for the single runs and every rule over `names`. `score` breaks ties and is the
+    fallback of agree / medoid; the best_<score> rules use each available score on its own."""
     truth = df[T].to_numpy(float)
     pts = stack(df, names, P)
-    spr = np.stack([df[f"{n}:spread"].to_numpy(float) for n in names], axis=1)
+    bad = badness(df, names, score)
     err = {n: np.linalg.norm(pts[:, k] - truth, axis=1) for k, n in enumerate(names)}
     err["oracle"] = np.min(np.stack([err[n] for n in names], axis=1), axis=1)
-    err["min_spread"] = np.linalg.norm(min_spread(pts, spr)[0] - truth, axis=1)
-    err[f"agree_{radius:g}"] = np.linalg.norm(agree(pts, spr, radius)[0] - truth, axis=1)
-    err["medoid"] = np.linalg.norm(medoid(pts, spr)[0] - truth, axis=1)
+    for sc in ("spread", "peak", "mass"):
+        b = badness(df, names, sc)
+        if np.isfinite(b).any():
+            err[f"best_{sc}"] = np.linalg.norm(min_spread(pts, b)[0] - truth, axis=1)
+    err[f"agree_{radius:g}"] = np.linalg.norm(agree(pts, bad, radius)[0] - truth, axis=1)
+    err["medoid"] = np.linalg.norm(medoid(pts, bad)[0] - truth, axis=1)
     return err
 
 
@@ -110,6 +124,9 @@ def main():
     ap.add_argument("--radius", type=float, default=5.0, help="agreement radius, mm (fixed before the run)")
     ap.add_argument("--out", default="")
     ap.add_argument("--boot", type=int, default=2000)
+    ap.add_argument("--all-subsets", action="store_true", help="with more than 3 runs, also print every subset")
+    ap.add_argument("--score", choices=["spread", "peak", "mass"], default="spread",
+                    help="tie-break and fallback score of agree / medoid (fixed before the run)")
     a = ap.parse_args()
     runs = [r.split("=", 1) for r in a.run]
     names = [n for n, _ in runs]
@@ -119,15 +136,16 @@ def main():
     patients = df["patient"].to_numpy()
     print(f"{len(df)} lesions, {len(set(patients))} patients, readout {a.readout}, baseline {base}\n")
 
-    for k in range(2, len(names) + 1):
+    sizes = range(2, len(names) + 1) if len(names) <= 3 or a.all_subsets else [len(names)]
+    for k in sizes:
         for subset in combinations(names, k):
             if base not in subset:
                 continue
             print(f"### Windows: {', '.join(subset)}")
-            show(table(errors(df, list(subset), a.radius), patients, base, a.boot))
+            show(table(errors(df, list(subset), a.radius, a.score), patients, base, a.boot))
             print()
 
-    err = errors(df, names, a.radius)
+    err = errors(df, names, a.radius, a.score)
     start = np.linalg.norm(df[[f"{base}:{c}" for c in C]].to_numpy(float) - df[T].to_numpy(float), axis=1)
     b = pd.cut(start, BINS, right=False)
     print(f"### All windows, mean error by the start error of {base} (mm)")
@@ -137,7 +155,7 @@ def main():
 
     print("### Sensitivity only: agree at other radii, all windows (do not pick the radius from this)")
     pts = stack(df, names, P)
-    spr = np.stack([df[f"{n}:spread"].to_numpy(float) for n in names], axis=1)
+    spr = badness(df, names, a.score)
     for r in (3.0, 5.0, 10.0):
         p, size = agree(pts, spr, r)
         e = np.linalg.norm(p - df[T].to_numpy(float), axis=1)
@@ -152,7 +170,8 @@ def main():
         for n, e in err.items():
             res[f"err_{n}"] = e
         for n in names:
-            res[f"spread_{n}"] = df[f"{n}:spread"].to_numpy()
+            for c in ("spread", "peak", "mass"):
+                res[f"{c}_{n}"] = df[f"{n}:{c}"].to_numpy()
         res["agree_size"] = agree(pts, spr, a.radius)[1]
         res.to_csv(out / "multi_window_lesions.csv", index=False, float_format="%.3f")
         print(f"\nWrote {out / 'multi_window_lesions.csv'}")
