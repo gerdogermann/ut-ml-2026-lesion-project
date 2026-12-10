@@ -136,7 +136,11 @@ class Sam:
         that module sets CUDA_VISIBLE_DEVICES and changes directory on import. Changes: no prints, the query
         point is clamped into the embedding grid, and it returns None when no pair passes the consistency check."""
         import statsmodels.api as sm
-        sem = self.interfaces.get_sim_semantic_embed_loc_multi_embedding_space
+        official = self.interfaces.get_sim_semantic_embed_loc_multi_embedding_space
+
+        def sem(a, b, q, dev, batch=25):  # same result, 25 query points at a time: large scans ran out of memory
+            out = [official(a, b, q[i:i + batch], dev) for i in range(0, len(q), batch)]
+            return np.concatenate([o[0] for o in out]), np.concatenate([o[1] for o in out])
         pt1 = np.asarray(pt1, dtype=int)
         fine = e1[0].shape  # (1, C, Z, Y, X)
         top = np.array([fine[4], fine[3], fine[2]]) - 1
