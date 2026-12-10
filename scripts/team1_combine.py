@@ -28,7 +28,7 @@ def load_aligned(lesions: pd.DataFrame, path: Path) -> tuple[np.ndarray, np.ndar
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", help="TEAM1_DIR containing lesions.csv and centres/")
-    ap.add_argument("--tau", type=float, default=25.0, help="agreement threshold in mm (chosen on train)")
+    ap.add_argument("--tau", type=float, default=25.0, help="agreement threshold in mm (25 mm used in the validation-selected hybrid)")
     a = ap.parse_args()
     out = Path(a.out)
 
