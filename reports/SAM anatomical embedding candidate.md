@@ -2,7 +2,7 @@
 
 This report tests option 4 of [Window placement alternatives](Window%20placement%20alternatives.md). We add an anatomical-embedding point match as a new Team 1 candidate centre. We need a candidate that fails for different reasons than intensity registration.
 
-Result: the fixed-point read-out of UAE (`sam_fp`) is better than the current Team 1 centre `hybrid_ugi_local` on train and on val. It is a good candidate, and it is also a good centre alone:
+Result: the fixed-point read-out of UAE (`sam_fp`) places the window better than the current Team 1 centre `hybrid_ugi_local` on train and on val. It is also the best single method on the lesions where the hybrid starts far off:
 
 | Split | Method | Mean (mm) | Median (mm) | CPM@10 | Inside window |
 |---|---|---|---|---|---|
@@ -11,9 +11,11 @@ Result: the fixed-point read-out of UAE (`sam_fp`) is better than the current Te
 | val | `hybrid_ugi_local` | 10.75 | 6.71 | 63.0% | 100.0% |
 | val | `sam_fp` | **8.73** | **5.89** | **72.1%** | 100.0% |
 
+But a better start does not give a better joint result. With the Team 2 model of row 24 (N3), the joint val error with a `sam_fp` start is 6.94 mm. With the hybrid start, it is 6.67 mm. The difference is not significant (see [Joint evaluation](#joint-evaluation-team-1--team-2-val)). So use `sam_fp` as an extra candidate and as a confidence signal, not as a replacement for the hybrid.
+
 We did not use the test split.
 
-Source: jobs 4390461 to 4390603 and 4390714 to 4390716 on the cluster (2026-12-10). Code: `scripts/team1_sam.py`, `scripts/team1_sam_eval.py`, `scripts/team1_oracle.py`. Output: `/gpfs/helios/projects/ml_project_lesion_tracking/scratch/team1_sam/`.
+Source: jobs 4390461 to 4390603, 4390714 to 4390716, and 4390818 to 4390819 on the cluster (2026-12-10). Code: `scripts/team1_sam.py`, `scripts/team1_sam_eval.py`, `scripts/team1_oracle.py`. Output: `/gpfs/helios/projects/ml_project_lesion_tracking/scratch/team1_sam/`.
 
 ## Method
 
@@ -106,19 +108,46 @@ A failure is an error above 25 mm. Phi is the correlation between the two failur
 
 A selector (option 3) can use this score as a label-free feature. The agreement between `sam` and `sam_fp` is another feature. They agree within 10 mm on 80% (train) and 68% (val) of the lesions.
 
+## Joint evaluation (Team 1 + Team 2, val)
+
+We ran `scripts/evaluate_joint.py` two times on val. Both runs use the frozen Team 2 model of row 24 (N3, job 3528825, `last.pt`) with flip TTA and `--two-pass`, as in row 24. Run A uses `sam_fp` as the Team 1 centre. Run B uses the current hybrid again, as a paired baseline. Run B gives the same numbers as row 24, so the setup is the same.
+
+| Team 1 centre | Start mean (mm) | Joint TTA mean (mm) | Joint TTA median (mm) | Joint CPM@10 | Patient mean (mm) | Two-pass gated mean (mm) |
+|---|---|---|---|---|---|---|
+| `hybrid_ugi_local` (row 24 again) | 10.75 | **6.67** | 2.93 | 78.4% | 6.18 | **6.73** |
+| `sam_fp` | **8.73** | 6.94 | **2.76** | **78.8%** | **6.03** | 7.11 |
+
+The paired difference of the joint TTA error (`sam_fp` − hybrid) is +0.27 mm. The 95% bootstrap interval over patients is −0.52 to +0.70 mm, so the difference is not significant. The `sam_fp` start is better by 2.02 mm (interval −5.90 to +0.06 mm), but Team 2 removes most of that gain.
+
+The joint error depends on which start is near the truth (start within 10 mm):
+
+| Group | n | Start, `sam_fp` | Start, hybrid | Joint, `sam_fp` start | Joint, hybrid start |
+|---|---|---|---|---|---|
+| Both near | 113 | 4.43 | 4.15 | 3.09 | 2.93 |
+| Only `sam_fp` near | 37 | 5.63 | 18.46 | **3.72** | 5.48 |
+| Only hybrid near | 18 | 13.92 | 6.64 | 11.39 | **7.95** |
+| Both far | 40 | 21.41 | 24.11 | 18.80 | 17.76 |
+
+- From a far start, Team 2 reduces the error more for the hybrid than for `sam_fp`. For example, in the "both far" group the hybrid start is farther off, but its joint error is lower.
+- A possible cause: a `sam_fp` miss lands on a point that looks like the right anatomy, and Team 2 then keeps it. Also, Team 2 learned its offsets from training windows that used the hybrid's error distribution (rows 21–24). We did not test these causes.
+- The 8 lesions with the largest increase add 102 mm. The net increase over all 208 lesions is 56 mm. Thus the result depends on a small number of lesions.
+
+So a rule that picks between the two starts can help. The "only `sam_fp` near" group gains 1.8 mm, and the "only hybrid near" group loses 3.4 mm when it uses `sam_fp`. A selector must find these groups without labels, for example with the SAM score.
+
+Note: `~/venvs/lesion` on the cluster cannot load the row 24 checkpoint any more, because `dynamic_network_architectures` is missing. We used `~/venvs/lesionlocator` (same torch 2.14.1+cu126, with that package). We did not change either venv.
+
 ## Limits
 
 - The val split has only 29 far-start lesions. The val numbers for the far bins have a large uncertainty.
 - The README of the SAM repository says that SAM is less accurate in bowel, muscle, fat and skin. We did not measure the error by organ.
 - We used the default settings of the official code (2 mm grid, 5×5×5 query points, 4 iterations). We did not tune them.
-- We did not run the joint pipeline (Team 1 + Team 2) with a SAM centre.
+- The joint evaluation uses one Team 2 model (row 24). That model learned from windows with the hybrid's error distribution. A Team 2 model trained on `sam_fp` starts can give a different result.
 
 ## Next steps
 
-1. Make `sam_fp` the Team 1 centre, or gate between `sam_fp` and the hybrid with the SAM score. Pick the rule on train only.
-2. Add `sam`, `sam_fp` and their scores to the candidate set of the option 3 selector.
-3. Run the joint val evaluation with the new centre. Compare it with row 24 (N3) in [Experiments](../docs/wiki/Experiments.md).
-4. Rerun the oracle with the cropped uniGradICON centres (option 2) when they are ready.
+1. Do not replace the hybrid with `sam_fp` alone: the joint result is not better (6.94 vs 6.67 mm).
+2. Add `sam`, `sam_fp` and their scores to the candidate set of the option 3 selector. A rule that uses `sam_fp` only when the hybrid is probably far off can gain up to 1.8 mm on 37 val lesions. Pick the rule on train only.
+3. Rerun the oracle with the cropped uniGradICON centres (option 2) when they are ready.
 
 ## How to reproduce
 
