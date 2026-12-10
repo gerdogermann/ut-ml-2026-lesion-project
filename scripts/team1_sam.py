@@ -222,6 +222,14 @@ def check(sam, les, raw, n):
             errs.append(np.linalg.norm(lps_index_to_mm(h, xyz) - bl))
         print(f"{pid} BL{ib:02d} size {h.GetSize()} dir {np.round(h.GetDirection(), 2).tolist()} "
               f"voxel mismatches {bad}/500, self-match error mm {np.round(errs, 2).tolist()} ({mode})", flush=True)
+        # the out-of-memory fallback must give (nearly) the same embeddings as the whole scan
+        chunked = sam.embed_chunked(_tensor(batch["img"], sam.torch))
+        cos = [float((a.float() * b.float()).sum(1).mean()) if a.shape == b.shape else float("nan")
+                for a, b in zip(emb, chunked)]
+        print(f"  chunked vs whole scan: shapes {[tuple(c.shape) for c in chunked]} vs {[tuple(e.shape) for e in emb]},"
+              f" mean cosine per head {np.round(cos, 4).tolist()}", flush=True)
+        del emb, chunked
+        sam.torch.cuda.empty_cache()
 
 
 def run_patient(sam, les, raw, pid, do_fp):
