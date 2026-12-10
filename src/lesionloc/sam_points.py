@@ -82,3 +82,28 @@ def shard_patients(patients, shard):
     k, n = map(int, shard.split("/"))
     assert 0 <= k < n, shard
     return p[k::n]
+
+
+def nms_peaks(zyx, values, spacing_zyx, k=5, radius_mm=20.0):
+    """Greedy non-max suppression of candidate peaks on a voxel grid.
+
+    zyx: (N, 3) voxel indices, values: (N,) scores, spacing_zyx: voxel size in mm per axis. Takes the highest score,
+    then the next one that is more than radius_mm from every peak already taken, up to k peaks. Returns the chosen
+    row numbers in rank order (fewer than k when the candidates run out).
+    """
+    zyx, values = np.asarray(zyx, dtype=float), np.asarray(values, dtype=float)
+    mm = zyx * np.asarray(spacing_zyx, dtype=float)
+    chosen = []
+    for i in np.argsort(-values, kind="stable"):
+        if len(chosen) == k:
+            break
+        if all(np.linalg.norm(mm[i] - mm[j]) > radius_mm for j in chosen):
+            chosen.append(i)
+    return chosen
+
+
+def pad_ranks(points, k):
+    """Repeat the rank-1 entry until there are k entries (a lesion with fewer than k separate peaks)."""
+    points = list(points)
+    assert points, "need at least one peak"
+    return points + [points[0]] * (k - len(points))

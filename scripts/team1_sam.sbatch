@@ -14,6 +14,7 @@
 # Full run, 4 GPUs, then one short job collects:
 #   sbatch --array=0-3 scripts/team1_sam.sbatch                    # prints the array job id A
 #   sbatch --dependency=afterok:A -t 1:00:00 scripts/team1_sam.sbatch   # all parts done: writes the centres files
+# Top 5 SAM peaks per lesion (own OUT):  PEAKS=5 OUT=<scratch>/team1_sam/peaks sbatch --array=0-3 ..., then collect
 # Submit from the deployed code folder:  mkdir -p logs && sbatch scripts/team1_sam.sbatch
 
 set -euo pipefail
@@ -31,4 +32,4 @@ SHARD=${SHARD:-${SLURM_ARRAY_TASK_ID:+$SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COU
 
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 PYTHONPATH=src python scripts/team1_sam.py "$RAW" "$T1" "$OUT" --sam-root "$SAM_ROOT" --splits train,val \
-    ${PATIENTS:+--patients "$PATIENTS"} ${SHARD:+--shard "$SHARD"} ${CHECK:+--check "$CHECK"}
+    ${PATIENTS:+--patients "$PATIENTS"} ${SHARD:+--shard "$SHARD"} ${CHECK:+--check "$CHECK"} ${PEAKS:+--peaks "$PEAKS"}

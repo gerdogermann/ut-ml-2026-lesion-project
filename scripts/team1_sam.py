@@ -29,8 +29,8 @@ import numpy as np
 import pandas as pd
 import SimpleITK as sitk
 
-from lesionloc.sam_points import clip_index, grid_size_lps, lps_index_to_mm, mm_to_lps_index, shard_patients, \
-    to_lps_index
+from lesionloc.sam_points import clip_index, grid_size_lps, lps_axes, lps_index_to_mm, mm_to_lps_index, nms_peaks, \
+    pad_ranks, shard_patients, to_lps_index
 
 XYZ = ["x_mm", "y_mm", "z_mm"]
 IDS = {"patient": str}
@@ -131,16 +131,23 @@ class Sam:
                                                                 norm_info=nr2, write_sim=False, use_sim_coarse=True)
         return np.array(xyz, dtype=float), float(score)
 
-    def match_fp(self, e1, e2, pt1, nr1, info2, nr2, x_margin=2, y_margin=2, z_margin=2, iterations=4):
+    def match_fp(self, e1, e2, pt1, nr1, info2, nr2, x_margin=2, y_margin=2, z_margin=2, iterations=4, region=None):
         """tools/demo_semantic_stable_points.fixed_point_iterations of the SAM repo (MIT licence), copied because
         that module sets CUDA_VISIBLE_DEVICES and changes directory on import. Changes: no prints, the query
-        point is clamped into the embedding grid, and it returns None when no pair passes the consistency check."""
+        point is clamped into the embedding grid, and it returns None when no pair passes the consistency check.
+        region=(centre, radius): (x, y, z) index and radius in voxels of the fine FU embedding grid (4 mm). The
+        BL -> FU steps then search only that sphere (--peaks: refinement started from one peak). The FU -> BL
+        steps always search the whole BL scan."""
         import statsmodels.api as sm
         official = self.interfaces.get_sim_semantic_embed_loc_multi_embedding_space
 
         def sem(a, b, q, dev, batch=25):  # same result, 25 query points at a time: large scans ran out of memory
             out = [official(a, b, q[i:i + batch], dev) for i in range(0, len(q), batch)]
             return np.concatenate([o[0] for o in out]), np.concatenate([o[1] for o in out])
+        if region is not None:
+            fwd = lambda a, b, q, dev: self.sem_region(a, b, q, *region)  # noqa: E731
+        else:
+            fwd = sem
         pt1 = np.asarray(pt1, dtype=int)
         fine = e1[0].shape  # (1, C, Z, Y, X)
         top = np.array([fine[4], fine[3], fine[2]]) - 1
@@ -151,7 +158,7 @@ class Sam:
             if i % 2 == 0:
                 if i > 0:
                     q = np.minimum(np.floor(pt * nr1 * 0.5).astype(int), top)
-                k, score = sem(e1, e2, q, self.dev)
+                k, score = fwd(e1, e2, q, self.dev)
                 pt = np.round((k * 2 + 0.5) / nr2).astype(int)
                 k_final = pt
             else:
@@ -191,6 +198,51 @@ class Sam:
         s2 = info2["shape"]
         k_shift = np.clip(k_shift, 0, np.array([s2[2], s2[1], s2[3]]) - 1)
         return np.mean(k_shift, axis=0).astype(int).astype(float), float(fs.mean())
+
+    def sem_region(self, a, b, q, centre, radius, batch=25):
+        """As the official get_sim_semantic_embed_loc_multi_embedding_space (same operations and dtypes), but the
+        arg max is taken only inside a sphere of the key's fine grid. centre: (x, y, z), radius: fine voxels."""
+        torch, F = self.torch, self.torch.nn.functional
+        fine_q, sem_q = a[0], a[2]
+        coarse_q = F.normalize(F.interpolate(a[1], fine_q.shape[2:], mode="trilinear", align_corners=False), dim=1)
+        fine_k, sem_k = b[0], b[2]
+        coarse_k = F.normalize(F.interpolate(b[1], fine_k.shape[2:], mode="trilinear", align_corners=False), dim=1)
+        Z, Y, X = fine_k.shape[2:]
+        zz, yy, xx = torch.meshgrid(*(torch.arange(n, device=fine_k.device) for n in (Z, Y, X)))
+        inside = ((xx - centre[0]) ** 2 + (yy - centre[1]) ** 2 + (zz - centre[2]) ** 2) <= radius ** 2
+        locs, scores = [], []
+        for i in range(0, len(q), batch):
+            qq = q[i:i + batch]
+            sims = []
+            for qe, ke in ((fine_q, fine_k), (coarse_q, coarse_k), (sem_q, sem_k)):
+                qv = qe[0, :, qq[:, 2], qq[:, 1], qq[:, 0]].transpose(1, 0)
+                sims.append(torch.einsum("nc,ck->nk", qv, ke[0].reshape(128, -1)).view(len(qq), Z, Y, X))
+            sim = (sims[0] + sims[1] + sims[2]) / 3
+            sim = torch.where(inside[None], sim, torch.full_like(sim, -10.0))
+            for j in range(len(qq)):
+                ind = torch.where(sim[j] == sim[j].max())
+                locs.append([int(ind[2][0]), int(ind[1][0]), int(ind[0][0])])
+                scores.append(float(sim[j].max()))
+        return np.array(locs, dtype=int), np.array(scores)
+
+    def peaks(self, e1, e2, pt1, nr1, info2, spacing_zyx, k=5, nms_mm=20.0, pool=5000):
+        """Top k separate peaks of the `sam` similarity map (official, mean of fine, coarse and semantic, on the FU
+        scan's own grid). Peaks are local maxima (3x3x3), ranked by similarity, each more than nms_mm from every
+        higher peak. Returns [((x, y, z) index in the FU LPS+ grid, similarity)], rank order, at most k."""
+        torch = self.torch
+        q = query_normed(pt1, nr1, e1[0].shape)
+        s2 = info2["shape"]
+        sim = self.interfaces.get_sim_embed_semantic_loc(e1, e2, q, (s2[3], s2[1], s2[2]), norm_info=nr1,
+                                                         return_sim=True, use_sim_coarse=True).float()
+        local = torch.nn.functional.max_pool3d(sim, 3, stride=1, padding=1) == sim
+        vals = torch.where(local, sim, torch.full_like(sim, -10.0)).flatten()
+        top = torch.topk(vals, min(pool, vals.numel()))
+        v, i = top.values.cpu().numpy(), top.indices.cpu().numpy()
+        del sim, local, vals
+        v, i = v[v > -10], i[v > -10]
+        zyx = np.stack(np.unravel_index(i, (s2[3], s2[1], s2[2])), 1)
+        chosen = nms_peaks(zyx, v, spacing_zyx, k=k, radius_mm=nms_mm)
+        return [(zyx[c][::-1].astype(float), float(v[c])) for c in chosen]
 
 
 def _tensor(x, torch):
@@ -237,6 +289,19 @@ def check(sam, les, raw, n):
             errs.append(np.linalg.norm(lps_index_to_mm(h, xyz) - bl))
         print(f"{pid} BL{ib:02d} size {h.GetSize()} dir {np.round(h.GetDirection(), 2).tolist()} "
               f"voxel mismatches {bad}/500, self-match error mm {np.round(errs, 2).tolist()} ({mode})", flush=True)
+        # --peaks: rank 1 must be the `sam` read-out, and sem_region with an unlimited sphere must be the official
+        r0 = g[g.img_id_bl == ib].iloc[0]
+        pt1 = clip_index(mm_to_lps_index(h, [r0.bl_x, r0.bl_y, r0.bl_z]), grid_size_lps(h))
+        xyz, _ = sam.match_nn(emb, emb, pt1, nr, info, nr)
+        sp = np.asarray(h.GetSpacing())[lps_axes(h.GetDirection())[0]][::-1]
+        pk = sam.peaks(emb, emb, pt1, nr, info, sp, k=5)
+        fine = emb[0].shape
+        q = sam.utils.make_local_grid_patch(np.floor(pt1 * nr * 0.5).astype(int), 2, 2, 2, fine[4], fine[3], fine[2])
+        l_off, s_off = sam.interfaces.get_sim_semantic_embed_loc_multi_embedding_space(emb, emb, q, sam.dev)
+        l_reg, s_reg = sam.sem_region(emb, emb, q, np.zeros(3), 1e6)
+        print(f"  peaks: rank 1 {pk[0][0].tolist()} vs sam {xyz.tolist()}, {len(pk)} peaks, scores "
+              f"{[round(p[1], 3) for p in pk]}; sem_region = official: {np.array_equal(l_off, l_reg)}, "
+              f"max score diff {np.abs(s_off - s_reg).max():.4f}", flush=True)
         # the out-of-memory fallback must give (nearly) the same embeddings as the whole scan
         chunked = sam.embed_chunked(_tensor(batch["img"], sam.torch))
         cos = [float((a.float() * b.float()).sum(1).mean()) if a.shape == b.shape else float("nan")
@@ -247,7 +312,7 @@ def check(sam, les, raw, n):
         sam.torch.cuda.empty_cache()
 
 
-def run_patient(sam, les, raw, pid, do_fp):
+def run_patient(sam, les, raw, pid, do_fp, peaks=0, nms_mm=20.0):
     g = les[les.patient == pid]
     cache = OrderedDict()
 
@@ -276,6 +341,11 @@ def run_patient(sam, les, raw, pid, do_fp):
     for (ib, ifu), gg in g.groupby(["img_id_bl", "img_id_fu"]):
         b_info, b_nr, b_emb, b_h, b_mode = get("BL", ib)
         f_info, f_nr, f_emb, f_h, f_mode = get("FU", ifu)
+        if peaks:
+            for r in gg.itertuples():
+                rows += peak_rows(sam, r, pid, (b_nr, b_emb, b_h), (f_info, f_nr, f_emb, f_h), do_fp, peaks, nms_mm,
+                                  f"{b_mode}/{f_mode}")
+            continue
         for r in gg.itertuples():
             row = dict(patient=pid, lesion=r.lesion, mode=f"{b_mode}/{f_mode}")
             try:
@@ -292,6 +362,58 @@ def run_patient(sam, les, raw, pid, do_fp):
                 print(pid, r.lesion, "FAILED", row["error"], flush=True)
             rows.append(row)
     return pd.DataFrame(rows)
+
+
+def peak_rows(sam, r, pid, bl, fu, do_fp, k, nms_mm, mode):
+    """--peaks: k rows for one lesion (rank 1..k). Raw peak of the `sam` map, and (do_fp) the fixed-point read-out
+    with the BL -> FU search limited to a sphere of nms_mm around that peak. Fewer than k peaks: rank 1 repeats."""
+    b_nr, b_emb, b_h = bl
+    f_info, f_nr, f_emb, f_h = fu
+    try:
+        pt1 = clip_index(mm_to_lps_index(b_h, [r.bl_x, r.bl_y, r.bl_z]), grid_size_lps(b_h))
+        spacing_zyx = np.asarray(f_h.GetSpacing())[lps_axes(f_h.GetDirection())[0]][::-1]
+        found = sam.peaks(b_emb, f_emb, pt1, b_nr, f_info, spacing_zyx, k=k, nms_mm=nms_mm)
+        n_found = len(found)
+        top2 = np.array([f_emb[0].shape[4], f_emb[0].shape[3], f_emb[0].shape[2]]) - 1
+        rows = []
+        for rank, (xyz, score) in enumerate(pad_ranks(found, k), start=1):
+            row = dict(patient=pid, lesion=r.lesion, rank=rank, n_peaks=n_found, mode=mode, score=score)
+            row.update(zip(XYZ, lps_index_to_mm(f_h, xyz)))
+            if do_fp:
+                centre = np.minimum(np.floor(xyz * f_nr * 0.5).astype(int), top2)
+                fxyz, row["fp_score"] = sam.match_fp(b_emb, f_emb, pt1, b_nr, f_info, f_nr,
+                                                     region=(centre, nms_mm / 4.0))  # fine grid: 4 mm voxels
+                row["fp_ok"] = fxyz is not None
+                if fxyz is not None:
+                    row.update(zip(["fp_x_mm", "fp_y_mm", "fp_z_mm"], lps_index_to_mm(f_h, fxyz)))
+            rows.append(row)
+        return rows
+    except Exception:  # one bad lesion must not lose the patient
+        err = traceback.format_exc(limit=2)[-500:]
+        print(pid, r.lesion, "FAILED", err, flush=True)
+        return [dict(patient=pid, lesion=r.lesion, rank=1, error=err)]
+
+
+def collect_peaks(les, out, k):
+    """--peaks: OUT/sam_peaks.csv (all ranks) and OUT/centres/sam_peak<r>.csv, one per rank, in the Team 1 centres
+    format. A centres file uses the refined point (fp_*) where it exists, else the raw peak (column `source`)."""
+    d = pd.concat([pd.read_csv(p, dtype=IDS) for p in sorted((out / "parts").glob("*.csv"))])
+    d = les[["patient", "lesion"]].merge(d, on=["patient", "lesion"], how="inner")
+    fp = ["fp_x_mm", "fp_y_mm", "fp_z_mm"]
+    has_fp = d.reindex(columns=fp).notna().all(axis=1)
+    d["source"] = np.where(has_fp, "fp", "peak")
+    d.to_csv(out / "sam_peaks.csv", index=False, float_format="%.3f")
+    (out / "centres").mkdir(parents=True, exist_ok=True)
+    for rank in range(1, k + 1):
+        g = d[d["rank"] == rank]
+        pts = np.where(has_fp[g.index].to_numpy()[:, None], g.reindex(columns=fp).to_numpy(float),
+                       g[XYZ].to_numpy(float))
+        ok = np.isfinite(pts).all(1)
+        res = g.loc[ok, ["patient", "lesion"]].reset_index(drop=True)
+        res[XYZ] = pts[ok]
+        res.to_csv(out / "centres" / f"sam_peak{rank}.csv", index=False, float_format="%.3f")
+        print(f"rank {rank}: {ok.sum()} of {len(les)} lesions, {(g.source == 'fp').sum()} refined", flush=True)
+    print("wrote", out / "sam_peaks.csv", out / "centres")
 
 
 def collect(les, out):
@@ -332,6 +454,10 @@ def main():
     ap.add_argument("--check", type=int, default=0, help="mapping and self-match check on N patients, then stop")
     ap.add_argument("--no-fp", action="store_true", help="skip the fixed-point read-out (sam_fp)")
     ap.add_argument("--collect-only", action="store_true", help="only merge OUT/parts into the centres files")
+    ap.add_argument("--peaks", type=int, default=0,
+                    help="K > 0: top K separate peaks of the sam map per lesion (+ refinement unless --no-fp) "
+                         "into OUT/sam_peaks.csv and OUT/centres/sam_peak1..K.csv; use a separate OUT")
+    ap.add_argument("--nms-mm", type=float, default=20.0, help="--peaks: peaks are more than this apart (mm)")
     a = ap.parse_args()
     splits = a.splits.split(",")
     assert "test" not in splits, "SAM centres are for train and val only"
@@ -341,8 +467,10 @@ def main():
     les = les[les.split.isin(splits)].reset_index(drop=True)
     if a.patients:
         les = les[les.patient.isin(a.patients.split(","))].reset_index(drop=True)
+    assert not (a.peaks and (out / "centres" / "sam.csv").exists()), "--peaks needs its own OUT (not the sam one)"
+    done = (lambda: collect_peaks(les, out, a.peaks)) if a.peaks else (lambda: collect(les, out))
     if a.collect_only:
-        return collect(les, out)
+        return done()
 
     sam = Sam(a.sam_root, a.config, a.checkpoint)
     print("model ok, z strides of the heads:", sam.zstride, flush=True)
@@ -357,14 +485,14 @@ def main():
             continue
         t = time.time()
         print(f"[{n + 1}/{len(todo)}] {pid}", flush=True)
-        df = run_patient(sam, les, a.raw, pid, not a.no_fp)
+        df = run_patient(sam, les, a.raw, pid, not a.no_fp, a.peaks, a.nms_mm)
         tmp = part.with_suffix(".tmp")  # renamed only when complete: a job killed by its time limit leaves no half
         df.to_csv(tmp, index=False, float_format="%.3f")
         tmp.replace(part)
         print(f"  {len(df)} lesions in {time.time() - t:.0f} s", flush=True)
     if a.shard:
         return
-    collect(les, out)
+    done()
 
 
 if __name__ == "__main__":

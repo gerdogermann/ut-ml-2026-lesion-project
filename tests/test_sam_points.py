@@ -90,3 +90,15 @@ def test_index_to_mm_same_as_team1():
     _, img = oriented(np.array([1, 0, 2]), np.array([True, False, True]))
     v = [1.5, 2.25, 3.0]
     assert np.allclose(sam_points.index_to_mm(img, v), team1.index_to_mm(img, v))
+
+
+def test_nms_peaks_keeps_separate_peaks_in_rank_order():
+    from lesionloc.sam_points import nms_peaks, pad_ranks
+    zyx = [[0, 0, 0], [0, 0, 5], [0, 0, 30], [0, 0, 31], [10, 0, 0]]
+    vals = [0.9, 0.8, 0.85, 0.7, 0.6]
+    # x spacing 1 mm, z spacing 3 mm: rows 1 (5 mm) and 3 (1 mm from row 2) are suppressed, row 4 is 30 mm away
+    assert nms_peaks(zyx, vals, (3.0, 1.0, 1.0), k=5, radius_mm=20) == [0, 2, 4]
+    assert nms_peaks(zyx, vals, (3.0, 1.0, 1.0), k=2, radius_mm=20) == [0, 2]
+    # exactly 20 mm is not "more than 20 mm"
+    assert nms_peaks([[0, 0, 0], [0, 0, 20]], [1.0, 0.5], (1, 1, 1), radius_mm=20) == [0]
+    assert pad_ranks(["a", "b"], 4) == ["a", "b", "a", "a"]
