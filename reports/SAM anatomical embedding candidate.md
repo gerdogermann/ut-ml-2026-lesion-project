@@ -136,6 +136,38 @@ So a rule that picks between the two starts can help. The "only `sam_fp` near" g
 
 Note: `~/venvs/lesion` on the cluster cannot load the row 24 checkpoint any more, because `dynamic_network_architectures` is missing. We used `~/venvs/lesionlocator` (same torch 2.14.1+cu126, with that package). We did not change either venv.
 
+## Several SAM peaks (top 5)
+
+`team1_sam.py --peaks 5` keeps the 5 highest local maxima of the `sam` similarity map over the full FU scan. Each peak is more than 20 mm from all higher peaks. Rank 1 is the `sam` point. Each peak also gets a fixed-point refinement. In this refinement, the BL→FU search stays in a 20 mm sphere around the peak. The FU→BL search uses the full BL scan.
+
+- Output: `scratch/team1_sam/peaks/sam_peaks.csv` and `centres/sam_peak1.csv` .. `sam_peak5.csv`. A centre file uses the refined point when the refinement found one (column `source` = `fp`), else the raw peak (`peak`).
+- The refinement found no point for 137 of 11905 peaks. All lesions had 5 separate peaks.
+- The refined point is a median of 22.1 mm from its own peak. The last step of the official method (an affine shift) can move the point out of the 20 mm sphere.
+
+Recall@K: the share of lesions with at least one of the top K points within 10 mm or 20 mm of the FU lesion. "Far" means that the hybrid starts 20 mm or more off.
+
+| Split, lesions | K | Peak ≤ 10 | Peak ≤ 20 | Refined ≤ 10 | Refined ≤ 20 |
+|---|---|---|---|---|---|
+| train, all (2173) | 1 | 72.2% | 85.6% | 77.6% | 89.6% |
+| | 3 | 76.9% | 92.2% | 85.0% | 93.3% |
+| | 5 | 78.0% | 93.6% | 86.8% | 94.4% |
+| train, far (250) | 1 | 25.6% | 37.6% | 24.8% | 37.2% |
+| | 3 | 34.0% | 52.4% | 32.8% | 48.8% |
+| | 5 | 36.4% | 56.8% | 35.6% | 55.2% |
+| val, all (208) | 1 | 60.1% | 70.7% | 65.4% | 79.8% |
+| | 3 | 66.3% | 80.8% | 76.9% | 90.4% |
+| | 5 | 69.7% | 88.0% | 83.7% | 93.3% |
+| val, far (29) | 1 | 31.0% | 41.4% | 27.6% | 48.3% |
+| | 3 | 44.8% | 55.2% | 44.8% | 58.6% |
+| | 5 | 55.2% | 72.4% | 58.6% | 69.0% |
+
+`scripts/team1_sam_peaks_eval.py` gives all K from 1 to 5.
+
+- Rank 1 is more than 10 mm off, but another rank is within 10 mm: raw peaks 5.8% train, 9.6% val. Refined points 9.2% train, 18.3% val.
+- The nearest raw peak is not rank 1 for 17.8% of train lesions and 27.9% of val lesions. For the refined points, the value is 65–70%. Refined points from different peaks can go to nearly the same place. Then the nearest of them can be a rank other than 1 by a small distance. The row above is a better measure of the gain.
+- The refined rank 1 point (val 65.4% within 10 mm) is less accurate than `sam_fp` (72.1%). A probable cause is the 20 mm sphere, because `sam_fp` searches the full FU scan. We did not test this cause. Thus for one point, use `sam_fp.csv`, not `sam_peak1.csv`.
+- On far starts, the top 5 contain a point within 20 mm for 57% (train) and 72% (val) of the lesions. The hybrid has none of these lesions within 20 mm. A selector or Team 2 must still find the right peak.
+
 ## Limits
 
 - The val split has only 29 far-start lesions. The val numbers for the far bins have a large uncertainty.
@@ -164,5 +196,13 @@ sbatch --array=0-3 scripts/team1_sam.sbatch
 ```bash
 sbatch --dependency=afterok:<array job id> -t 2:00:00 scripts/team1_sam.sbatch
 ```
+
+For the top 5 peaks, use a new `OUT` folder (the script does not write peaks into a folder that has `centres/sam.csv`):
+
+```bash
+PEAKS=5 OUT=<scratch>/team1_sam/peaks sbatch --array=0-3 scripts/team1_sam.sbatch
+```
+
+Then run the collect job with the same `PEAKS` and `OUT`. Copy `sam_peaks.csv`, `lesions.csv` and `centres/hybrid_ugi_local.csv` to your computer and run `scripts/team1_sam_peaks_eval.py` on them.
 
 For the oracle, copy `lesions.csv` and `centres/*.csv` of the Team 1 folder into a scratch folder, and add `sam.csv` and `sam_fp.csv`. Do not use symlinks: with a symlink, a write can change `data/team1`. Then run `scripts/team1_oracle.sbatch` with `T1` and `OUT` set to the scratch folder, and `scripts/team1_sam_eval.py` on the two `oracle_lesions.csv` files. The eval script needs only small CSV files. Copy them with scp and run it on your own computer, not on the cluster. Do not run Python on the login node (UT HPC rules).
