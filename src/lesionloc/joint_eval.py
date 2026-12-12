@@ -72,6 +72,7 @@ def evaluate(raw, lesions, alignment, predictor, *, use_bl_mask=True, tta=True, 
                 rec.update(zip(["centre_x", "centre_y", "centre_z"], window_centre))
                 rec["error_mm"] = float(np.linalg.norm(point - truth))
                 rec.update(spread=predicted.get("spread", np.nan), spread2=predicted.get("spread2", np.nan),
+                           peak=predicted.get("peak", np.nan), mass=predicted.get("mass", np.nan),
                            label_pred=label_at(fu_mask, point), label_true=label_at(fu_mask, truth))
                 records.append(rec)
     return pd.DataFrame(records)

@@ -15,6 +15,8 @@
 #   IO=50 sbatch --array=0-3 scripts/unigradicon.sbatch                 # prints the array job id A
 #   IO=50 sbatch --dependency=afterok:A scripts/unigradicon.sbatch     # all cached: writes ugi_io50.csv + eval
 # Submit from the repo root:  mkdir -p logs && sbatch scripts/unigradicon.sbatch
+# Option 2 (pre-aligned, cropped pair; reports/Window placement alternatives.md): set PREALIGN to the folder with the
+# affine transforms, e.g. PREALIGN=$OUT/transforms. The method is then ugi_crop_io$IO.
 
 set -euo pipefail
 umask 002
@@ -25,10 +27,11 @@ source ${VENV:-~/venvs/unigradicon}/bin/activate
 RAW=${RAW:-/gpfs/helios/projects/ml_project_lesion_tracking/data}
 OUT=${OUT:-/gpfs/helios/projects/ml_project_lesion_tracking/data/team1}
 IO=${IO:-None}
+NAME=ugi_${PREALIGN:+crop_}io$IO
 
 SHARD=${SLURM_ARRAY_TASK_ID:+$SLURM_ARRAY_TASK_ID/$SLURM_ARRAY_TASK_COUNT}   # set when submitted with --array
 
 PYTHONPATH=src python scripts/team1_unigradicon.py "$RAW" "$OUT" --io-iterations "$IO" ${PATIENTS:+--patients "$PATIENTS"} \
-    ${SHARD:+--shard "$SHARD"}
+    ${SHARD:+--shard "$SHARD"} ${PREALIGN:+--prealign "$PREALIGN"}
 if [ -n "$SHARD" ]; then exit 0; fi   # the collecting run writes the centres file and evaluates
-PYTHONPATH=src python scripts/team1_eval.py "$OUT/lesions.csv" "$OUT/centres/ugi_io$IO.csv" "$OUT/centres/propagated.csv"
+PYTHONPATH=src python scripts/team1_eval.py "$OUT/lesions.csv" "$OUT/centres/$NAME.csv" "$OUT/centres/propagated.csv"
