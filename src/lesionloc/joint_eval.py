@@ -80,20 +80,24 @@ def evaluate(raw, lesions, alignment, predictor, *, use_bl_mask=True, tta=True, 
 
 def summarise(predictions):
     """Per method: compute_metrics plus hit_own (share of lesions with a FU mask whose prediction lands inside
-    the true FU lesion) and worse_than_start (share > 1 mm further from the truth than the window centre)."""
+    the true FU lesion) and worse_than_start (share > 1 mm further from the truth than the window centre).
+    Both are NaN for predictions without labels or window centres (e.g. LesionLocator, which has no window)."""
+    centre, labels = ["centre_x", "centre_y", "centre_z"], {"label_pred", "label_true"}
     rows = []
     for method, group in predictions.groupby("method", sort=False):
         metrics = compute_metrics(group[["pred_x", "pred_y", "pred_z"]].to_numpy(),
                                   group[["true_x", "true_y", "true_z"]].to_numpy())
-        start = np.linalg.norm(group[["centre_x", "centre_y", "centre_z"]].to_numpy()
-                               - group[["true_x", "true_y", "true_z"]].to_numpy(), axis=1)
-        masked = group[group.label_true > 0]
+        worse = np.nan
+        if set(centre) <= set(group.columns):
+            start = np.linalg.norm(group[centre].to_numpy() - group[["true_x", "true_y", "true_z"]].to_numpy(), axis=1)
+            worse = float(np.mean(group.error_mm.to_numpy() > start + 1))
+        masked = group[group.label_true > 0] if labels <= set(group.columns) else group.iloc[:0]
         rows.append(dict(method=method, n=len(group), patients=group.patient.nunique(),
                          fallbacks=int((group.status != "ok").sum()),
                          patient_mean_mm=float(group.groupby("patient").error_mm.mean().mean()),
                          **metrics,
                          hit_own=float((masked.label_pred == masked.label_true).mean()) if len(masked) else np.nan,
-                         worse_than_start=float(np.mean(group.error_mm.to_numpy() > start + 1))))
+                         worse_than_start=worse))
     return pd.DataFrame(rows)
 
 
