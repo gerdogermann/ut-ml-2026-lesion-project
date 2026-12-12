@@ -3,9 +3,9 @@
 Usage: PYTHONPATH=src python scripts/team1_eval.py TEAM1_DIR/lesions.csv TEAM1_DIR/centres/*.csv [--test] [--by-type] [--covered]
 Prints one markdown row per (split, method), ready for docs/wiki/Experiments.md. Error = ||window centre - true FU||.
 Tune a method's settings on train, report val; --test only for final numbers.
-A lesion missing from a centres file (registration failed, no organ found) is scored at its BL position and
+A lesion with a missing or unavailable centre (registration failed, no organ found) is scored at its BL position and
 counted in the Missing column, so every method is scored on the same lesions. BL coordinates are unrelated to FU
-coordinates (errors of ~1 m), so a missing lesion is a miss. --covered instead scores only the lesions present in
+coordinates (errors of ~1 m), so a missing lesion is a miss. --covered instead scores only the lesions with available centres in
 every given file: a paired comparison, and the readable view of a run on a few patients (PATIENTS=...).
 """
 import argparse
@@ -20,10 +20,19 @@ SHOW = ["Mean error", "Median error", "CPM@10", "CPM@20", "In window@56"]
 
 
 def predictions(lesions, path):
-    c = read_centres(path).drop_duplicates(["patient", "lesion"])
-    m = lesions.merge(c, on=["patient", "lesion"], how="left")
-    miss = m["x_mm"].isna().to_numpy()
-    pred = np.where(miss[:, None], m[cols("bl")].to_numpy(), m[XYZ].to_numpy())
+    c = read_centres(path)
+    m = lesions.merge(c, on=["patient", "lesion"], how="left", validate="one_to_one")
+    xyz = m[XYZ].to_numpy(dtype=float)
+    miss = ~np.isfinite(xyz).all(axis=1)
+    if "available" in c:
+        flags = c["available"]
+        if not flags.isin([True, False]).all():
+            raise ValueError(f"{path}: expected boolean availability")
+        miss |= ~m["available"].eq(True).to_numpy()
+    elif Path(path).stem == "propagated":
+        # Legacy propagated.csv includes a finite BL point even when propagation failed.
+        miss |= ~m["has_propagated"].eq(True).to_numpy()
+    pred = np.where(miss[:, None], m[cols("bl")].to_numpy(), xyz)
     return pred, miss
 
 
@@ -38,11 +47,14 @@ def main():
     ap.add_argument("centres", nargs="+")
     ap.add_argument("--test", action="store_true", help="also report the test split (final numbers only)")
     ap.add_argument("--by-type", action="store_true", help="also split val by lesion_type")
-    ap.add_argument("--covered", action="store_true", help="only lesions present in every centres file")
+    ap.add_argument("--covered", action="store_true", help="only lesions with an available centre from every method")
     a = ap.parse_args()
+    if len({Path(p).stem for p in a.centres}) != len(a.centres):
+        ap.error("Centre files must have distinct method names (filename stems)")
     les = read_lesions(a.lesions)
-    true = les[cols("fu")].to_numpy()
     splits = ["train", "val"] + (["test"] if a.test else [])
+    les = les[les["split"].isin(splits)].reset_index(drop=True)
+    true = les[cols("fu")].to_numpy()
     preds = {Path(p).stem: predictions(les, p) for p in a.centres}
     if a.covered:
         keep = ~np.any([m for _, m in preds.values()], axis=0)

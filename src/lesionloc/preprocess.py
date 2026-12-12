@@ -10,29 +10,20 @@ RAW_DIR must contain inputsTr/ (images, BL masks, csv), targetsTr/ (FU masks) an
 """
 import argparse
 import json
-import re
 from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
-
-from lesionloc.alignment import CentreTable
 
 import numpy as np
 import pandas as pd
 import SimpleITK as sitk
 
+from lesionloc.alignment import CentreTable
+from lesionloc.annotations import KEEP, parse_xyz
+
 SPACING = 2.0   # mm per voxel in patches
 SIZE = 64       # voxels per side -> 128 mm cube
 HU_MIN, HU_MAX = -1000.0, 400.0
-KEEP = {"UNCHANGED", "MERGING"}  # lesions that exist in both scans
-
-
-def parse_xyz(v):
-    """'[1.0, 2.0, 3.0]' / '(1 2 3)' -> array of 3 floats, or None if empty."""
-    if v is None or (isinstance(v, float) and np.isnan(v)):
-        return None
-    nums = re.findall(r"-?\d+\.?\d*(?:[eE][-+]?\d+)?", str(v))
-    return np.array(nums[:3], dtype=float) if len(nums) >= 3 else None
 
 
 def to_mm(img, voxel_xyz):

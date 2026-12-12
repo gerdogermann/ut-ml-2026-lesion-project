@@ -7,9 +7,7 @@ The input also gives the centre of a lesion in the BL scan.
 The output is the centre of the same lesion in the FU scan.
 The project does localisation only, not segmentation.
 
-**Status (2026-11-15).** The two-stage pipeline is complete.
-On the validation split, the best pipeline puts the lesion centre **6.67 mm** from the truth on average (median 2.93 mm).
-78.4% of the lesions are within 10 mm.
+**Submission results (2026-12-10).** Team 1's hybrid registration placed all 208 eligible validation lesions inside the follow-up search window, with a mean centre error of **10.75 mm**. N3 refinement reduced this to **6.67 mm**. The later ensemble with multi-start consensus and a LesionLocator vote recorded **6.01 mm** on validation and **5.70 mm** on the project's second test evaluation. The [Team 1 validation report](reports/Team1-validation.md) gives the paired comparisons, uncertainty, branch sources and reproduction command.
 
 ## Current approach
 
@@ -37,13 +35,13 @@ Prediction p = c + Δ
 
 ## Results
 
-All results are on the validation split (208 lesions, 28 patients). The Team 2 model is N3 (row 24, job 3528825).
+The first three rows use the same 208 eligible lesions from 28 validation patients. The synthetic-window experiment uses 207 prepared validation lesions. The Team 2 model shown here is N3 (row 24, job 3528825).
 
 | Method | Mean (mm) | Median (mm) | CPM@10 |
 |---|---|---|---|
 | Dataset `cog_propagated` (reference) | 142.35 | 11.44 | 46.2% |
 | Team 1 hybrid centre only | 10.75 | 6.71 | 63.0% |
-| **Team 1 + Team 2, TTA (best)** | **6.67** | **2.93** | **78.4%** |
+| **Team 1 + Team 2, N3 with TTA** | **6.67** | **2.93** | **78.4%** |
 | Team 2 only, synthetic window (true centre + 8 mm jitter) | 5.40 | 2.61 | 82.6% |
 
 The table shows how the joint result improved:
@@ -57,11 +55,11 @@ The table shows how the joint result improved:
 | Joint, N1: N0 + training offsets from Team 1's real errors | 6.80 / 2.95 |
 | **Joint, N3: N1 + distractor windows and other-lesion penalty** | **6.67 / 2.93** |
 
-Rows 0–25 in [Experiments](docs/wiki/Experiments.md) have all the runs, configs and job ids.
+Rows 0–25 in [Experiments](docs/wiki/Experiments.md) describe the N3 development runs.
 
 ### What we learned
 
-1. **The registration step is necessary.** BL and FU patient coordinates are about 1 m apart. The dataset's `cog_propagated` is precise when it exists, but it is missing for some lesions. Then the fallback is about 1 m off.
+1. **The registration step is necessary.** BL and FU patient coordinates are about 1 m apart. On validation, the dataset supplied 194 centres with a median error of 10.29 mm. For the other 14 lesions the baseline-position fallback averaged 1880.19 mm error.
 2. **Team 2 decreases the error of Team 1's centres by about 40%,** from 10.75 mm to 6.67 mm mean. The median decreases from 6.71 mm to 2.93 mm.
 3. **Training offsets must match Team 1's real errors.** Training on N(0, 8 mm) jitter only gave a joint error much larger than the synthetic error. Training on Team 1's real errors (N1) fixed most lesions that start 40 mm or more away (52.6 → 21.3 mm).
 4. **Grown lesions are the largest error source.** Lesions with an FU/BL volume ratio above 4 have 44.5% of the val error. Two target changes for grown lesions (N2, N2b) made the median worse. We did not keep these changes.
@@ -70,7 +68,7 @@ Rows 0–25 in [Experiments](docs/wiki/Experiments.md) have all the runs, config
 
 ### Limits
 
-- Val has 28 patients. One patient (e2c0be2456) has about a quarter of the val lesions. Val differences under about 0.5 mm are probably noise. We did not calculate paired confidence intervals for rows 20–25 yet.
+- Val has 28 patients. One patient (e2c0be2456) has about a quarter of the val lesions. The validation report gives paired patient-bootstrap intervals for the stage comparisons.
 - We used val for two selections: the checkpoint and Team 1's gate threshold (τ = 25 mm).
 
 ## Tried experiments
@@ -92,9 +90,9 @@ These approaches came before the current approach, or we tried them and did not 
 | Uniform target and growth warp for grown lesions (N2, N2b) | 22–23 | Joint median became worse. Not kept. |
 | N2 + N2b + N3 combined (N4) | 25 | No better than N3 alone. |
 
-Team 1 also tried rigid, affine, organ-based and B-spline registration, and uniGradICON alone. The hybrid centre gave the best val result. See "Team 1 results" in [Experiments](docs/wiki/Experiments.md).
+Team 1 also tried rigid, affine, organ-based and B-spline registration, and uniGradICON alone. The hybrid had the lowest validation mean among those registration methods. See "Team 1 results" in [Experiments](docs/wiki/Experiments.md).
 
-## Next steps
+## November experiment backlog (historical)
 
 1. **Calculate paired bootstrap confidence intervals** on the joint `predictions.csv` files of rows 20–25 (cluster, `experiments/02*/runs/*/joint/`). Do this before you choose between the runs.
 2. **Ensemble N0 + N3.** N0 is better for near starts, and N3 is better for far starts. As an alternative, train with a narrower offset mix (`--offset-mix 0.6 0.3 0.1`).
@@ -118,7 +116,7 @@ All errors are Euclidean distances in mm between predicted and true FU centres, 
 | In window@56 | Team 1 only: share of lesions with each axis within 56 mm, so the lesion is inside the 128 mm patch |
 | Fallbacks | lesions where inference failed. The pipeline uses the Team 1 centre for them, and they stay in the results. |
 
-The split is by patient (official `data_split.json`): train 227, val 28, test 29 patients.
+The official patient split is 240 train, 30 validation and 30 test. The eligible localisation cohort contains 227, 28 and 29 patients, respectively.
 A lesion is eligible when the dataset marks it UNCHANGED or MERGING, the BL–FU link is clear, and the dataset gives both centres.
 
 ## Repository layout

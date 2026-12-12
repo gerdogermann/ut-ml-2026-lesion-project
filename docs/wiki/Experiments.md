@@ -133,7 +133,7 @@ $
 
 All rows: every eligible lesion (`lesions.csv`, 2669 = the 2502 npz lesions + 167 that `skip_outside_window` dropped),
 error = ‖window centre − true FU centre‖ in mm, `scripts/team1_eval.py`. Val = 208 lesions / 28 patients; train =
-2173 / 227. Nothing is trained; settings are chosen on train, methods compared on val, test not used yet.
+2173 / 227. Nothing is trained; registration methods were compared on validation. The 25 mm hybrid gate used validation for selection. Subsequent test evaluations are recorded in the [Team 1 validation report](../../reports/Team1-validation.md).
 In window@56 = every axis within 56 mm, i.e. the lesion survives `preprocess.py`. Full table:
 `/gpfs/helios/projects/ml_project_lesion_tracking/data/team1/eval_all.md`.
 
