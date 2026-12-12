@@ -31,7 +31,7 @@ def main():
     bl = df[cols("bl")].to_numpy()
     prop = np.where(df[["has_propagated"]].to_numpy(), df[cols("prop")].to_numpy(), bl)
     write_centres(df, bl, out / "centres" / "bl.csv")
-    write_centres(df, prop, out / "centres" / "propagated.csv")
+    write_centres(df, prop, out / "centres" / "propagated.csv", available=df["has_propagated"])
 
 
 if __name__ == "__main__":

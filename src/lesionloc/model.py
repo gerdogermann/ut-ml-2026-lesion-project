@@ -107,6 +107,17 @@ def local_soft_argmax(logits, coords, r_mm):
     return soft_argmax(logits.float().masked_fill(~keep, -1e4), coords)
 
 
+
+def map_confidence(logits, coords, r_mm=8.0):
+    """Label-free confidence of an offset map: (peak, mass), each (B,). peak = the largest cell probability;
+    mass = the probability within r_mm (per axis) of the arg-max cell. A single sharp peak scores high on both;
+    a flat map or two competing peaks score low."""
+    p = logits.float().flatten(1).softmax(1)
+    i = p.argmax(1)
+    near = lambda j: (coords[None] - coords[j][:, None]).abs() <= r_mm  # (B,32)
+    keep = near(i // GRID ** 2)[:, :, None, None] & near(i // GRID % GRID)[:, None, :, None] & near(i % GRID)[:, None, None, :]
+    return p.max(1).values, (p * keep.flatten(1)).sum(1)
+
 class SiameseNet(nn.Module):
     """x (B,4,64,64,64) = [bl, fu, bl_mask, fu_mask], (z,y,x). fu_mask is only for the loss, never an input.
     Returns (delta_mm (B,3), logits (B,32,32,32) over FU cells)."""

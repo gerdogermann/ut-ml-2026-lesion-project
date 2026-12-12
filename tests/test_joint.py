@@ -92,6 +92,7 @@ def test_pipeline_physical_coordinates_and_scoring_without_fu_masks(case):
     assert summary.loc["alignment", "Mean error"] == pytest.approx(np.linalg.norm(delta))
     assert summary.loc["plain", "Mean error"] == 0
     assert summary.n.eq(1).all() and summary.fallbacks.eq(0).all()
+    assert summary.worse_than_start.eq(0).all() and summary.hit_own.isna().all()  # no FU masks in this case
     # FU labels change scoring only, never the network input or prediction.
     lesions.loc[:, ["fu_x", "fu_y", "fu_z"]] += 20
     altered = evaluate(raw, lesions, alignment, predictor)
@@ -168,6 +169,19 @@ def test_joint_cli_runs_with_real_checkpoint_interface(case, tmp_path):
     assert manifest["status"] == "complete" and manifest["smoke_test"]
     assert pd.read_csv(out / "summary.csv").n.tolist() == [1] * 6
     assert subprocess.run(command, capture_output=True).returncode != 0  # no overwrite
+
+    # Extra start points: one file covers the lesion, one does not (hybrid start used, marked, run still complete).
+    local, empty = tmp_path / "local.csv", tmp_path / "empty.csv"
+    pd.DataFrame([dict(patient=pid, lesion=1, x_mm=centre[0] + 6, y_mm=centre[1], z_mm=centre[2])]).to_csv(local, index=False)
+    pd.DataFrame(columns=["patient", "lesion", "x_mm", "y_mm", "z_mm"]).to_csv(empty, index=False)
+    out2 = tmp_path / "result2"
+    result = subprocess.run(command[:command.index("--out") + 1] + [str(out2)] + command[command.index("--out") + 2:]
+                            + ["--extra-centres", f"local={local}", f"none={empty}"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    p = pd.read_csv(out2 / "predictions.csv").set_index("method")
+    assert p.loc["local_tta", "status"] == "ok" and p.loc["local_tta", "centre_x"] == pytest.approx(centre[0] + 6)
+    assert p.loc["none_tta", "status"] == "missing_centre"
+    assert json.loads((out2 / "manifest.json").read_text())["status"] == "complete"
 
 
 class TwoStepPredictor:

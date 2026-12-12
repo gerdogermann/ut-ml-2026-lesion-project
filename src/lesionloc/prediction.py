@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from lesionloc.model import SiameseNet, soft_argmax
+from lesionloc.model import SiameseNet, map_confidence, soft_argmax
 
 FLIPS = [f for n in range(4) for f in itertools.combinations(((4, 0), (3, 1), (2, 2)), n)]
 
@@ -44,7 +44,8 @@ class PatchPredictor:
     The unused fourth channel preserves the existing checkpoint interface.
     It is filled with zeros; no FU mask or FU centre is accepted by this API.
     Several checkpoints form an ensemble: offsets are averaged, and with TTA `spread` is the RMS distance (mm)
-    of all checkpoint x flip predictions from their mean, a failure score.
+    of all checkpoint x flip predictions from their mean, a failure score. `peak` and `mass` (model.map_confidence
+    of the unflipped map, averaged over checkpoints) are two more label-free confidence scores.
     """
 
     def __init__(self, checkpoint, *, bl_mask=True, template_k=5, tta=True, device="cpu"):
@@ -58,7 +59,11 @@ class PatchPredictor:
         if images.shape != (4, 64, 64, 64) or not np.isfinite(images).all():
             raise ValueError("Expected finite 64^3 patches")
         x = torch.from_numpy(images[None]).to(self.device)
-        out = {"plain": torch.stack([m(x)[0][0] for m in self.models]).mean(0).cpu().numpy()}
+        heads = [m(x) for m in self.models]
+        out = {"plain": torch.stack([h[0][0] for h in heads]).mean(0).cpu().numpy()}
+        conf = [map_confidence(h[1], m.coords) for h, m in zip(heads, self.models)]
+        out["peak"] = float(np.mean([c[0][0].item() for c in conf]))
+        out["mass"] = float(np.mean([c[1][0].item() for c in conf]))
         if self.tta:
             p = torch.cat([flip_preds(m, x, lambda lg, m=m: soft_argmax(lg, m.coords))[:, 0] for m in self.models])
             out["tta"] = p.mean(0).cpu().numpy()

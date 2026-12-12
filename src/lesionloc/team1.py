@@ -13,9 +13,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import SimpleITK as sitk
 
-from lesionloc.preprocess import KEEP, parse_xyz
+from lesionloc.annotations import KEEP, parse_xyz
 
 XYZ = ["x_mm", "y_mm", "z_mm"]
 IDS = {"patient": str}  # patient ids are hex strings like 0640966322; read as numbers they lose the leading zero
@@ -38,6 +37,8 @@ def scan_path(raw, pid, tag, i, kind="img"):
 
 def header(path):
     """Image geometry (origin, spacing, direction, size) without reading the voxels."""
+    import SimpleITK as sitk
+
     r = sitk.ImageFileReader()
     r.SetFileName(str(path))
     r.ReadImageInformation()
@@ -86,10 +87,12 @@ def read_lesions(path):
     return pd.read_csv(path, dtype=IDS)
 
 
-def write_centres(lesions, xyz, path):
+def write_centres(lesions, xyz, path, *, available=None):
     """One predicted FU window centre per row of `lesions` (same order), mm, patient (x, y, z)."""
     out = lesions[["patient", "lesion"]].reset_index(drop=True).copy()
     out[XYZ] = np.asarray(xyz, dtype=float)
+    if available is not None:
+        out["available"] = np.asarray(available, dtype=bool)
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     out.to_csv(path, index=False, float_format="%.3f")
 
